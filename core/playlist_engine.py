@@ -16,10 +16,10 @@ from driver.connection import DetectedDevice, DisplayConnection
 from driver.protocols import BaseDisplayProtocol
 from driver.rgb565 import logical_dimensions, normalize_rotation
 from renderer.dirty_rect import DirtyRect, DirtyRectRenderer
-from scenes.antigravity_hud import CLAUDE_THEME, AntigravityHudRenderer
+from scenes.antigravity_hud import AntigravityHudRenderer
 from scenes.base import load_mono_font
 from scenes.checklist_screen import ChecklistRenderer
-from scenes.claude_sessions import ClaudeSessionsRenderer
+from scenes.claude_live import BG as LIVE_BG, FPS as LIVE_FPS, ClaudeLiveRenderer
 from scenes.cinema import CinemaPlayer, story_for_day
 from scenes.mode_wheel import BG as WHEEL_BG, ModeWheelRenderer
 from scenes.planner_screen import PlannerRenderer, resolve_theme
@@ -41,7 +41,7 @@ from scenes.warthunder_mfd import (
 
 from .antigravity_watcher import AgySnapshot, AgyState, AntigravityWatcher
 from .checklist import Checklist
-from .claude_watcher import ClaudeCodeWatcher, ClaudeMultiWatcher, SessionCard
+from .claude_watcher import ClaudeLiveWatcher, to_snapshot
 from .hotkeys import InputService
 from .mode_menu import BY_KEY as MODE_BY_KEY, ModeMenu, normalize_mode
 from .token_usage import AntigravityLedger, CodexLedger, TokenLedger
@@ -190,19 +190,13 @@ class PlaylistEngine:
         self._agy_last_content_key: Optional[Tuple[Any, ...]] = None
         self._agy_last_scan_ts: float = 0.0
 
-        # Claude Code live auto-monitor (zero-token transcript tail). Shares the agent takeover slot
-        # with Antigravity; `_agent_source` says which agent's HUD owns the screen.
-        self.claude = ClaudeCodeWatcher(done_hold_s=s.antigravity_done_hold_s)
-        self._claude_hud = AntigravityHudRenderer(CLAUDE_THEME)
+        # Claude Code live monitor: only chats that are really working (local files on a background thread,
+        # zero tokens). Shares the agent takeover slot with Antigravity; `_agent_source` says who owns it.
+        self.claude = ClaudeLiveWatcher()
         self._claude_snap: AgySnapshot = AgySnapshot(state=AgyState.OFFLINE, process_running=False)
         self._claude_last_done_seq: int = 0
+        self._claude_renderer = ClaudeLiveRenderer()
         self._agent_source: str = "agy"
-        # Several Claude sessions at once: up to 6 slots on one screen when 2+ are live
-        self.claude_multi = ClaudeMultiWatcher(done_hold_s=s.antigravity_done_hold_s)
-        self._claude_cards: Tuple[SessionCard, ...] = ()
-        self._claude_card_done: Dict[str, int] = {}
-        self._claude_multi_ts: float = 0.0
-        self._sessions_renderer = ClaudeSessionsRenderer()
         self._agent_drawn_source: Optional[str] = None
 
         # Daily planner (data/planner.json) + Ember Dial screen + task-start alerts
@@ -324,6 +318,7 @@ class PlaylistEngine:
         self._start_hotkeys()
         for led in self.token_ledgers.values():
             led.start()
+        self.claude.start()
         self._render_thread = threading.Thread(
             target=self._render_loop,
             name="studio-display-engine",
@@ -351,6 +346,7 @@ class PlaylistEngine:
         self._stop_hotkeys()
         for led in self.token_ledgers.values():
             led.stop()
+        self.claude.stop()
         if self._render_thread is not None and self._render_thread.is_alive():
             self._render_thread.join(timeout=3.0)
         self._restore_user_brightness_locked()
@@ -458,7 +454,6 @@ class PlaylistEngine:
         self.input.configure(self._hotkey_specs(), nav=self.planner.config.checklist_keys)
         self.memory.set_limits(s.max_ram_cache_mb, s.max_video_frames)
         self.antigravity.set_done_hold_s(s.antigravity_done_hold_s)
-        self.claude.set_done_hold_s(s.antigravity_done_hold_s)
         self.connection.set_protocol_name(s.protocol)
         self.connection.port_override = s.port
         self.connection.reconnect_interval_s = s.reconnect_interval_s
@@ -492,9 +487,6 @@ class PlaylistEngine:
     def _agent_snap(self, source: str) -> AgySnapshot:
         return self._claude_snap if source == "claude" else self._agy_snap
 
-    def _agent_hud(self, source: str) -> AntigravityHudRenderer:
-        return self._claude_hud if source == "claude" else self._agy_hud
-
     def _pick_agent_source_locked(self) -> Optional[str]:
         """Choose which agent HUD should take over: WORKING beats DONE, newest activity wins, no flapping."""
         s = self.storage.settings
@@ -503,11 +495,8 @@ class PlaylistEngine:
         if s.antigravity_auto_takeover and self._agy_snap.state in live:
             cands["agy"] = self._agy_snap
         if s.claude_auto_takeover:
-            live_cards = [c.snap for c in self._claude_cards if c.snap.state in live]
             if self._claude_snap.state in live:
                 cands["claude"] = self._claude_snap
-            elif live_cards:
-                cands["claude"] = max(live_cards, key=lambda sn: (sn.state == AgyState.WORKING, sn.last_event_ts))
         if not cands:
             return None
         cur = self._agent_source if self._agy_takeover_active else None
@@ -1006,30 +995,15 @@ class PlaylistEngine:
                             self._agy_last_content_key = None
                             self._update_tray()
 
-                        # Claude Code watcher (same cadence; pure local file tail, zero tokens)
+                        # Claude Code: read what the background watcher last published
                         prev_claude_state = self._claude_snap.state
-                        self._claude_snap = self.claude.poll()
-                        if (
-                            self._claude_snap.done_seq > self._claude_last_done_seq
-                            and self._claude_snap.state == AgyState.DONE
-                        ):
+                        self._claude_snap = to_snapshot(self.claude.view, self.storage.settings.antigravity_done_hold_s)
+                        if self._claude_snap.done_seq > self._claude_last_done_seq:  # some chat just finished
                             self._claude_last_done_seq = self._claude_snap.done_seq
                             if self.storage.settings.antigravity_done_sound:
                                 self._play_done_chime()
                         if self._claude_snap.state != prev_claude_state:
-                            self._agy_last_content_key = None
                             self._update_tray()
-                        multi_on = self.storage.settings.claude_auto_takeover or mode == "claude"
-                        if multi_on and now - self._claude_multi_ts >= 1.5:
-                            self._claude_multi_ts = now
-                            self._claude_cards = self.claude_multi.poll()
-                            for c in self._claude_cards:
-                                seen = self._claude_card_done.get(c.key)
-                                if seen is not None and c.snap.done_seq > seen and c.snap.state == AgyState.DONE                                         and c.key != str(self.claude._active_file) and self.storage.settings.antigravity_done_sound:
-                                    self._play_done_chime()
-                                self._claude_card_done[c.key] = c.snap.done_seq
-                        elif not multi_on:
-                            self._claude_cards = ()
 
                     self._planner_events_locked(now)
                     self._trim_memory_locked(now)
@@ -1046,7 +1020,7 @@ class PlaylistEngine:
                             self._agent_source = source
                         self._needs_base_draw = True
                         self._agy_last_content_key = None
-                        self._agent_hud(self._agent_source).reset()
+                        self._agy_hud.reset()
                         self.renderer.invalidate()
                         self._update_tray()
 
@@ -1107,7 +1081,7 @@ class PlaylistEngine:
                             self.connection.rotation = eff_rot
                             self._needs_base_draw = True
                             self._agy_last_content_key = None
-                            self._agent_hud(self._agent_source).reset()
+                            self._agy_hud.reset()
                             self.renderer.invalidate()
                         log_w, log_h = logical_dimensions(320, 480, eff_rot)
                         self._ensure_canvas_size(log_w, log_h)
@@ -1708,12 +1682,12 @@ class PlaylistEngine:
         return self._tick_agent_locked(now, "agy")
 
     def _tick_agent_locked(self, now: float, source: str) -> float:
-        """Render the animated agent HUD (Antigravity or Claude Code): dirty-rect cards + CMD 0x88 scanner/mascot."""
-        if source == "claude" and len(self._claude_cards) >= 2:
-            return self._tick_claude_sessions_locked(now)
+        """Render the live Claude screen, or the Antigravity HUD (dirty-rect cards + CMD 0x88 scanner)."""
+        if source == "claude":
+            return self._tick_claude_locked(now)
         stats = self.telemetry.read()
         snap = self._agent_snap(source)
-        hud = self._agent_hud(source)
+        hud = self._agy_hud
         if self._agent_drawn_source != source:
             self._agent_drawn_source = source
             self._needs_base_draw = True
@@ -1743,23 +1717,24 @@ class PlaylistEngine:
 
         return 0.40
 
-    def _tick_claude_sessions_locked(self, now: float) -> float:
-        """Up to six Claude sessions, one numbered slot each (hardware clear + fill hints + diff)."""
-        cards = self._claude_cards
-        if self._agent_drawn_source != "claude_multi":
-            self._agent_drawn_source = "claude_multi"
+    def _tick_claude_locked(self, now: float) -> float:
+        """The chats that are working right now, with their real commands and code (4 frames a second)."""
+        view = self.claude.view
+        if self._agent_drawn_source != "claude":
+            self._agent_drawn_source = "claude"
             self._needs_base_draw = True
-        key = ("claude_multi", self._sessions_renderer.content_key(cards, now, self._canvas.size))
+        key = ("claude", self._claude_renderer.content_key(view, now, self._canvas.size))
         if self._needs_base_draw or key != self._agy_last_content_key:
             with self._preview_lock:
-                hints = self._sessions_renderer.draw(self._canvas, cards, now)
+                hints = self._claude_renderer.draw(self._canvas, view, now)
                 self._preview_version += 1
                 if self.connection.is_connected:
-                    self._present_scene_locked((12, 11, 10), hints)
+                    self._present_scene_locked(LIVE_BG, hints)
             self._agy_last_content_key = key
             self._needs_base_draw = False
             self._record_frame_fps(now)
-        return 0.25
+        step = 1.0 / LIVE_FPS
+        return max(0.02, step - (now % step) + 0.005) if view.sessions else 0.5
 
     def _evaluate_wt_alert_locked(self, tel: WtTelemetry, now: float) -> EwWarningState:
         """Compute highest-priority active EW / cockpit warning + check live /hudmsg TARGET DESTROYED kills."""

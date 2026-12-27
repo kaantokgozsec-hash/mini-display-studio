@@ -64,12 +64,13 @@ def panel():
 @pytest.fixture
 def engine(tmp_path, monkeypatch):
     import driver.connection as dc
-    from core import token_usage
+    from core import claude_watcher, token_usage
     from core.hotkeys import InputService
 
     monkeypatch.setattr(dc, "find_display_port", lambda **_kw: None)
     for cls in (token_usage.TokenLedger, token_usage.CodexLedger, token_usage.AntigravityLedger):
         monkeypatch.setattr(cls, "default_root", staticmethod(lambda: tmp_path / "no-transcripts"))
+    monkeypatch.setattr(claude_watcher, "default_claude_dir", lambda: tmp_path / "no-claude")
     monkeypatch.setattr(InputService, "start", lambda self, hotkeys, nav: None)
     monkeypatch.setattr(InputService, "configure", lambda self, hotkeys, nav: None)
     from core.playlist_engine import PlaylistEngine
