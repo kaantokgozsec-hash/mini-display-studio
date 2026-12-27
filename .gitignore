@@ -1,0 +1,28 @@
+# Private: media, planner, checklist history, prayer cache, settings, logs, personal.json
+/data/
+
+# Machine-specific or personal notes
+/HANDOFF.md
+*.lnk
+*.vbs
+*.code-workspace
+*backup*
+
+# Images and video never go in, except the two generated demo animations and the app icon
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.mp4
+*.mov
+*.ico
+!/assets/default_anim.gif
+!/assets/demo_horizontal_wave.gif
+!/assets/mini_display_studio.ico
+
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/

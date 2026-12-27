@@ -1,0 +1,69 @@
+# Mini Display Engine Configuration — USED ONLY BY test_connection.py
+# The Studio app (app.py) ignores this file; its settings live in data/state.json
+# and are edited from the Studio UI. The `renderer`, `scenes`, and `hotkeys` sections
+# below belong to the legacy scene-plugin system and are not read by anything current.
+# Hardware: 3.5-inch 320x480 USB-Serial IPS Display (Turing Smart Screen / XuanFang)
+
+display:
+  width: 320
+  height: 480
+  # Protocol options: auto | turing_a | turing_b | turing_c | xuanfang
+  # Your USB35INCHIPSV2 (VID 1A86:PID 5722) auto-detects as turing_a
+  protocol: auto
+  baudrate: 115200
+  # Optional explicit port override (leave null for automatic VID/PID detection)
+  port: null
+  # USB VID/PID filters for auto-detection (hex strings or integers)
+  usb_filters:
+    - vid: 0x1A86
+      pid: 0x5722
+    - vid: 0x1A86
+      pid: 0x7523
+  # Software 180-degree rotation (true = upside-down / laptop hinge flipped)
+  rotate_180: false
+  # Display brightness percentage (0 = off, 100 = max)
+  brightness: 80
+  # Reconnect poll interval when unplugged (seconds)
+  reconnect_interval_s: 1.0
+  # Clear display on clean exit
+  turn_off_on_exit: false
+
+renderer:
+  # Max FPS cap for animated scenes
+  max_fps: 24
+  # Dirty-rectangle merge overhead ratio:
+  # Two dirty boxes are merged into one transfer only if combined area <= ratio * sum(areas)
+  dirty_merge_ratio: 1.30
+  # Minimum dirty box padding in pixels
+  dirty_padding: 0
+
+scenes:
+  # Initial scene on startup: lid | hud (or any custom scene name in scenes/)
+  default: lid
+  lid:
+    # Path to looping GIF or sprite sheet (relative to project root or absolute)
+    animation_path: assets/default_anim.gif
+    # Target bounding box size for the animation (keeps serial transfers tiny & smooth)
+    anim_width: 180
+    anim_height: 180
+    # Optional explicit position (null = horizontally centered, slightly above status bar)
+    anim_x: null
+    anim_y: 120
+    # Sprite sheet settings (only used if animation_path is a PNG/BMP sprite sheet)
+    sprite_cols: 1
+    sprite_rows: 1
+    sprite_fps: 20
+    # Show minimal 1-line status bar at bottom
+    show_status_bar: true
+  hud:
+    # Telemetry refresh interval in seconds (keeps idle CPU < 2%)
+    update_interval_s: 0.5
+    # Accent color hex
+    accent_color: "#00E5FF"
+    # Optional custom TTF monospace font path (null = auto-detect Consolas / Cascadia Mono)
+    font_path: null
+
+hotkeys:
+  enabled: true
+  switch_scene: "<ctrl>+<alt>+s"
+  flip_orientation: "<ctrl>+<alt>+r"
