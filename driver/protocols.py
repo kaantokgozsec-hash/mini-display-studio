@@ -41,8 +41,9 @@ class BaseDisplayProtocol(ABC):
     def _drain(self, ser: serial.Serial) -> None:
         """Wait until the queued bytes have left for the panel, like Serial.flush() but checked every 1 ms.
 
-        pyserial's Windows flush() sleeps 50 ms between checks. Each bitmap needs two waits (header, then
-        pixels), so that rounding alone added ~27 ms to every bitmap. It also never gave up; this does."""
+        pyserial's Windows flush() never gives up if the panel stalls; this raises after DRAIN_TIMEOUT_S.
+        It is not a speed-up: measured on a Rev A panel, both take the same time (writes normally return
+        with the queue already empty)."""
         deadline = time.perf_counter() + self.DRAIN_TIMEOUT_S
         while ser.out_waiting:
             if time.perf_counter() > deadline:

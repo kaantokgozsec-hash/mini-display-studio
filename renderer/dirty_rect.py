@@ -47,8 +47,8 @@ class RenderStats:
     full_frame: bool
 
 
-# Every bitmap command costs a fixed few ms (flushed 6-byte header + settle gap) on top of its pixels,
-# roughly the price of RECT_OVERHEAD_PX pixels at ~256 KB/s. Changed regions closer than that are cheaper
+# Every bitmap command has a fixed cost on top of its pixels. 450 was the fastest of 450 / 2000 / 3500 for
+# real scenes on a Rev A panel (which moves about 165 KB/s). Changed regions closer than that are cheaper
 # to send as one rectangle (this keeps text diffs from exploding into one rectangle per glyph), and
 # regions further apart are cheaper to send separately. `merge_ratio` is kept for API compatibility.
 RECT_OVERHEAD_PX = 450
